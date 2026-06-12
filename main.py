@@ -16,6 +16,11 @@ ROOT = Path(__file__).parent
 SKIP_DIRS = {".venv", "__pycache__", ".git"}
 MAX_MATCHES = 50
 
+# Case-insensitive glob for AGENTS.md: Path.glob is case-sensitive on
+# Linux/macOS, so we fold each letter into a [Xx] class to match any
+# casing on every platform.
+AGENTS_MD_GLOB = "[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]"
+
 
 def list_files() -> str:
     return "\n".join(
@@ -57,6 +62,40 @@ def write_file(path: str, content: str) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content)
     return f"{'Overwrote' if existed else 'Created'} {path} ({len(content)} chars)"
+
+
+def load_agents_md() -> str | None:
+    """Return the AGENTS.md contents (case-insensitive filename), or None.
+
+    Project convention forbids interpolating dynamic content into the
+    frozen system prompt, so this is injected into the first user turn
+    (the transcript) instead — see inject_agents_md below."""
+    for path in sorted(ROOT.glob(AGENTS_MD_GLOB)):
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text().strip()
+        except (UnicodeDecodeError, OSError):
+            return None
+        return text or None
+    return None
+
+
+def inject_agents_md(prompt: str) -> str:
+    """Prepend project conventions (AGENTS.md) to a prompt.
+
+    Lives in the user turn, not self.system, because the harness keeps the
+    system prompt frozen and carries all dynamic state in the transcript.
+    Call this once per session (the model retains it across later turns)."""
+    agents = load_agents_md()
+    if not agents:
+        return prompt
+    return (
+        "Project conventions from AGENTS.md (follow these):\n\n"
+        f"{agents}\n\n"
+        "---\n\n"
+        f"{prompt}"
+    )
 
 
 def confirm_with_preview(name: str, tool_input: dict) -> bool | str:
@@ -146,12 +185,21 @@ with the conclusion, label judgments as judgments.
 """
 
 
-DEFAULT_TASK = (
-    "Write a README.md for this project: one paragraph on what it is, "
-    "a stage-by-stage map (one line each, 01 through 06, plus "
-    "harness.py and main.py), and how to run things. Under 50 lines. "
-    "Skim the files as needed first."
-)
+def read_prompt(prompt: str) -> str | None:
+    """Read one prompt from the terminal, submitted on a single Enter.
+
+    Returns the prompt text, or None when the user closes the session
+    (Ctrl+D / EOF, or an empty submission). On submit, echo an ellipsis
+    as immediate receipt feedback so the user knows the prompt landed."""
+    try:
+        text = input(prompt).strip()
+    except EOFError:
+        return None
+    if not text:
+        return None
+    print("…")  # immediate "got it" feedback before the model responds
+    return text
+
 
 if __name__ == "__main__":
     import argparse
@@ -159,8 +207,11 @@ if __name__ == "__main__":
 
     import anthropic
 
+    from harness import AgentError
+
     parser = argparse.ArgumentParser(description="Run the demo agent.")
-    parser.add_argument("task", nargs="?", default=DEFAULT_TASK)
+    parser.add_argument("task", nargs="?", default=None,
+                        help="The prompt/task for the agent (interactive if omitted).")
     parser.add_argument(
         "--local",
         action="store_true",
@@ -188,11 +239,58 @@ if __name__ == "__main__":
         system=SYSTEM, tools=TOOLS, confirm=confirm_with_preview, **agent_kwargs
     )
 
-    answer = agent.run(args.task, on_text=lambda t: print(t, end="", flush=True))
+    def report_usage() -> None:
+        u = agent.usage
+        print(
+            f"\n\n[usage] uncached={u.uncached:,} write={u.cache_write:,} "
+            f"read={u.cache_read:,} output={u.output:,} "
+            f"(effective input: {u.input_token_equivalents():,.0f} token-equivalents)"
+        )
 
-    u = agent.usage
-    print(
-        f"\n\n[usage] uncached={u.uncached:,} write={u.cache_write:,} "
-        f"read={u.cache_read:,} output={u.output:,} "
-        f"(effective input: {u.input_token_equivalents():,.0f} token-equivalents)"
-    )
+    # A single positional task runs once and exits, preserving the old
+    # one-shot behavior. With no task, drop into an interactive session
+    # that keeps the same agent — and therefore the same context — across
+    # turns until the user closes it (Ctrl+D or an empty prompt).
+    #
+    # AGENTS.md is injected into the FIRST user turn only (inject_agents_md):
+    # the convention keeps the system prompt frozen and dynamic state in the
+    # transcript, and the model retains the conventions across later turns.
+    if args.task is not None:
+        try:
+            agent.run(
+                inject_agents_md(args.task),
+                on_text=lambda t: print(t, end="", flush=True),
+            )
+        except (AgentError, KeyboardInterrupt) as e:
+            print(f"\n[aborted] {e}")
+        report_usage()
+        raise SystemExit(0)
+
+    print("Interactive session. Submit a prompt with Enter; "
+          "close the session with Ctrl+D or an empty prompt.")
+    turn = 0
+    while True:
+        prompt = read_prompt(
+            "\nYou (Enter to send, Ctrl+D to exit): "
+            if turn == 0
+            else "\nYou: "
+        )
+        if prompt is None:
+            print("\nSession closed.")
+            break
+
+        # Inject AGENTS.md once, on the first turn; later turns inherit it
+        # from the transcript.
+        if turn == 0:
+            prompt = inject_agents_md(prompt)
+
+        print()  # separate the prompt from the streamed reply
+        try:
+            agent.run(prompt, on_text=lambda t: print(t, end="", flush=True))
+        except (AgentError, KeyboardInterrupt) as e:
+            # Keep the session alive: one failed turn shouldn't end it. The
+            # transcript still holds prior turns, so context carries on.
+            print(f"\n[turn failed] {e}")
+        turn += 1
+
+    report_usage()
