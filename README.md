@@ -32,3 +32,58 @@ uv run 01_basic_call.py   # or any individual stage, 01 through 06
 ```
 
 Note: `06_compaction.py` generates ~70K tokens and costs roughly $1 per run.
+
+### Running with a local model via Ollama
+
+The default harness ships against Anthropic's API (`anthropic.Anthropic()`). To
+run with a free local model instead, swap the client for one that talks to
+Ollama — for example, the OpenAI-compatible endpoint or the `ollama` Python
+library.
+
+**Install Ollama and start it:**
+
+```sh
+# macOS / Linux
+brew install ollama          # or follow https://ollama.com/download
+ollama serve                 # runs locally on http://localhost:11434
+```
+
+**Pull a model:**
+
+```sh
+ollama pull llama3.2         # lightweight, good for tool use
+ollama pull mistral          # another solid general-purpose option
+```
+
+See <https://ollama.com/library> for the full catalogue of available models.
+Filter by tag (e.g. `:latest`, `:8b`, `:70b`) to pick a quantisation level that
+fits your VRAM/RAM.
+
+**List locally-pulled models:**
+
+```sh
+ollama list
+```
+
+This shows every model currently cached on disk, its ID/tag, and approximate
+size — useful for confirming what you have before pointing the harness at it.
+
+**Wire it up:**
+
+Because `harness.py` uses the Anthropic SDK, you'll need to pass an alternate
+client when constructing the `Agent`. A minimal example using the OpenAI
+compatibility layer built into Ollama:
+
+```python
+from openai import OpenAI
+from harness import Agent
+
+# Point at localhost; model name must match a pulled image exactly
+client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+agent = Agent(client=client, model="llama3.2", cache=False)
+answer = agent.run("explain this codebase")
+```
+
+> **Tip:** disable `cache=True` (the default) when using Ollama — prompt
+> caching is an Anthropic billing feature and local engines handle KV-cache
+> eviction automatically. The `Agent.__init__` already respects this flag.

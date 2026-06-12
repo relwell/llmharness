@@ -147,6 +147,7 @@ class Agent:
         tools: list[Tool] = (),
         max_tokens: int = 16000,
         max_turns: int = 25,
+        cache: bool = True,
         compaction_trigger: int | None = None,
         compaction_instructions: str = DEFAULT_COMPACTION_INSTRUCTIONS,
         confirm: Callable[[str, dict], bool | str] = terminal_confirm,
@@ -160,6 +161,7 @@ class Agent:
         self.tools = {t.name: t for t in tools}
         self.max_tokens = max_tokens
         self.max_turns = max_turns
+        self.cache = cache
         self.compaction_trigger = compaction_trigger
         self.compaction_instructions = compaction_instructions
         self.confirm = confirm
@@ -226,12 +228,15 @@ class Agent:
             "model": self.model,
             "max_tokens": self.max_tokens,
             "messages": self.messages,
+        }
+        if self.cache:
             # Breakpoint lands on the last block of each request; the next
             # request — a strict prefix-extension — reads it back (stage 4).
             # Prefixes under the model's minimum (4096 tokens on Opus 4.8)
             # silently don't cache; expect zeros early in a run.
-            "cache_control": {"type": "ephemeral"},
-        }
+            # Disable for local servers: cache_control is an Anthropic
+            # billing feature; local engines do KV prefix caching for free.
+            kwargs["cache_control"] = {"type": "ephemeral"}
         if self.system:
             kwargs["system"] = self.system
         if self.tools:

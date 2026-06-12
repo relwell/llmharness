@@ -146,16 +146,49 @@ with the conclusion, label judgments as judgments.
 """
 
 
-if __name__ == "__main__":
-    agent = Agent(system=SYSTEM, tools=TOOLS, confirm=confirm_with_preview)
+DEFAULT_TASK = (
+    "Write a README.md for this project: one paragraph on what it is, "
+    "a stage-by-stage map (one line each, 01 through 06, plus "
+    "harness.py and main.py), and how to run things. Under 50 lines. "
+    "Skim the files as needed first."
+)
 
-    answer = agent.run(
-        "Write a README.md for this project: one paragraph on what it is, "
-        "a stage-by-stage map (one line each, 01 through 06, plus "
-        "harness.py and main.py), and how to run things. Under 50 lines. "
-        "Skim the files as needed first.",
-        on_text=lambda t: print(t, end="", flush=True),
+if __name__ == "__main__":
+    import argparse
+    import os
+
+    import anthropic
+
+    parser = argparse.ArgumentParser(description="Run the demo agent.")
+    parser.add_argument("task", nargs="?", default=DEFAULT_TASK)
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="Use a local Anthropic-compatible server (Ollama, llama.cpp, "
+        "LM Studio). Reads LLM_BASE_URL (default http://localhost:11434) "
+        "and LLM_MODEL.",
     )
+    parser.add_argument("--model", help="Override the model name.")
+    args = parser.parse_args()
+
+    agent_kwargs: dict = {}
+    if args.local:
+        agent_kwargs["client"] = anthropic.Anthropic(
+            base_url=os.environ.get("LLM_BASE_URL", "http://localhost:11434"),
+            api_key="local",  # local servers don't check it; SDK needs one
+        )
+        agent_kwargs["model"] = args.model or os.environ.get("LLM_MODEL", "qwen3.6:27b")
+        # cache_control is an Anthropic billing feature; local engines do
+        # KV prefix caching on their own.
+        agent_kwargs["cache"] = False
+    elif args.model:
+        agent_kwargs["model"] = args.model
+
+    agent = Agent(
+        system=SYSTEM, tools=TOOLS, confirm=confirm_with_preview, **agent_kwargs
+    )
+
+    answer = agent.run(args.task, on_text=lambda t: print(t, end="", flush=True))
 
     u = agent.usage
     print(
