@@ -17,9 +17,15 @@ whole conversation without being re-sent, exactly like any other turn.
 Supported media types: image/jpeg  image/png  image/gif  image/webp
 
 Usage:
-    uv run image_agent.py <url>              # single description
-    uv run image_agent.py <url> -i           # interactive follow-ups
-    uv run image_agent.py <url> --save       # save transcript to JSON
+    uv run image_agent.py <url>                        # cloud (Opus 4.8)
+    uv run image_agent.py <url> -i                    # interactive follow-ups
+    uv run image_agent.py <url> --save                # save transcript
+    uv run image_agent.py <url> --local               # local via Ollama (qwen2.5vl:7b)
+    uv run image_agent.py <url> --local --model X     # any other pulled vision model
+
+Note: --local requires a vision-capable model. Text-only models (qwen3.6,
+most LLaMA variants) will error when the image block arrives. Known-good
+local vision models: qwen2.5vl:7b, llava:7b, moondream.
 """
 
 from __future__ import annotations
@@ -27,11 +33,13 @@ from __future__ import annotations
 import argparse
 import base64
 import mimetypes
+import os
 import sys
 from pathlib import Path
 
 import httpx
 
+import anthropic
 from harness import Agent
 
 SYSTEM = """\
@@ -73,12 +81,28 @@ def main() -> None:
                         help="Ask follow-up questions after the initial description")
     parser.add_argument("--save", metavar="FILE", nargs="?", const="transcript.json",
                         help="Save the transcript to a JSON file (default: transcript.json)")
+    parser.add_argument("--local", action="store_true",
+                        help="Use a local Anthropic-compatible server (Ollama, LM Studio). "
+                             "Reads LLM_BASE_URL (default http://localhost:11434) and LLM_MODEL. "
+                             "The model must support vision — text-only models will error.")
+    parser.add_argument("--model", help="Override the model name.")
     args = parser.parse_args()
 
     print(f"Downloading {args.url} …", file=sys.stderr)
     img = image_block(args.url)
 
-    agent = Agent(system=SYSTEM, cache=False)
+    agent_kwargs: dict = {"cache": False}
+    if args.local:
+        agent_kwargs["client"] = anthropic.Anthropic(
+            base_url=os.environ.get("LLM_BASE_URL", "http://localhost:11434"),
+            api_key="local",
+        )
+        agent_kwargs["model"] = args.model or os.environ.get("LLM_MODEL", "qwen2.5vl:7b")
+        print(f"Local model: {agent_kwargs['model']}", file=sys.stderr)
+    elif args.model:
+        agent_kwargs["model"] = args.model
+
+    agent = Agent(system=SYSTEM, **agent_kwargs)
 
     # First turn: image block + prompt together
     print()
